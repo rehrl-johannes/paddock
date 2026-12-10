@@ -1,14 +1,11 @@
-FROM ubuntu:latest
+# Pinned release: libcurl4t64 below only exists from 24.04 on.
+FROM ubuntu:24.04
 
 ARG ARCHITECTURE=arm64
-ARG GITHUB_PAT
-ENV GITHUB_PAT=$GITHUB_PAT
-ARG REPO_NAME
-ENV REPO_NAME=$REPO_NAME
-ARG RUNNER_NAME
-ENV RUNNER_NAME=$RUNNER_NAME
+# REPO_NAME, RUNNER_NAME and REG_TOKEN are passed at runtime by Paddock.
+# No secrets are baked into the image.
 
-RUN apt update -y && apt upgrade -y && apt install -y  \
+RUN apt-get update -y && apt-get upgrade -y && apt-get install -y  \
     curl  \
     ca-certificates  \
     gnupg2  \

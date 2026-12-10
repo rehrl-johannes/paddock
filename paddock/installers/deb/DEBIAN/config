@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+. /usr/share/debconf/confmodule
+
+# Ask only on first install (no config yet) or on dpkg-reconfigure,
+# so upgrades never prompt and never overwrite the existing token.
+if [ ! -s /etc/paddock/env.list ] || [ "$1" = "reconfigure" ] || [ -n "${DEBCONF_RECONFIGURE:-}" ]; then
+  db_input high paddock/github_pat || true
+  db_input medium paddock/github_tag || true
+  db_go || true
+fi

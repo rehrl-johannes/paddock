@@ -1,59 +1,84 @@
+import threading
+import traceback
+
 import docker
-import os
-import platform
+from docker.errors import NotFound
 
-def get_architecture():
-    arch = platform.machine()
-    if arch == 'aarch64':
-        return 'arm64'
-    elif arch == 'x86_64':
-        return 'x64'
-    elif arch == 'armv7l':
-        return 'arm'
-    elif arch.startswith('arm'):
-        raise RuntimeError(f'Unsupported ARM version: {arch}')
-    else:
-        raise RuntimeError(f'Unsupported architecture: {arch}')
+from paddock_common import (REPO_LABEL, get_image, get_registration_token, github_session,
+                            paddock_lock, require_env, run_runner)
 
-IMAGE = 'docker.io/johannesrehrl/github-runners'
-arch_tag = get_architecture()
-IMAGE_WITH_TAG = f'{IMAGE}:{arch_tag}'
+MIN_BACKOFF = 5
+MAX_BACKOFF = 300
 
+github_pat = require_env('GITHUB_PAT')
+image = get_image()
 docker_client = docker.from_env()
-github_pat = os.environ.get('GITHUB_PAT')
+session = github_session(github_pat)
 
-if not github_pat:
-    raise RuntimeError('GITHUB_PAT is not set')
+# Per-repo delay before recreating, doubled on each consecutive failure so a
+# runner that cannot register does not hammer the GitHub API.
+backoff = {}
+backoff_lock = threading.Lock()
 
-def recreate_container(container_name, repo_full_name):
+
+def next_delay(repo, failed):
+    with backoff_lock:
+        if not failed:
+            backoff.pop(repo, None)
+            return 0
+        delay = min(backoff.get(repo, MIN_BACKOFF / 2) * 2, MAX_BACKOFF)
+        backoff[repo] = delay
+        return delay
+
+
+def recreate(dead_id, repo):
     try:
-        container = docker_client.containers.get(container_name)
-        container.remove()
-    except Exception as e:
-        print(f"Could not remove container {container_name}: {e}")
-    
-    print(f"Creating fresh container: {container_name}")
-    docker_client.containers.run(
-        image=IMAGE_WITH_TAG,
-        environment={
-            'REPO_NAME': repo_full_name,
-            'GITHUB_PAT': github_pat,
-            'RUNNER_NAME': container_name,
-        },
-        labels={"repo_full_name": repo_full_name},
-        name=container_name,
-        detach=True
-    )
+        with paddock_lock():
+            try:
+                dead = docker_client.containers.get(dead_id)
+            except NotFound:
+                # The manager removed it on purpose (repo untagged or image update).
+                print(f"Container for {repo} was removed by the manager, not recreating.")
+                return
+            if dead.status == 'running':
+                return
+            # Token first: if this fails the dead container stays, and the retry finds it.
+            token = get_registration_token(session, repo)
+            dead.remove(force=True)
+            print(f"Creating fresh container for {repo}")
+            run_runner(docker_client, image, repo, token)
+    except Exception:
+        print(f"Could not recreate container for {repo}:")
+        traceback.print_exc()
+        schedule(dead_id, repo, failed=True)
+
+
+def schedule(dead_id, repo, failed):
+    delay = next_delay(repo, failed)
+    if delay == 0:
+        recreate(dead_id, repo)
+    else:
+        print(f"Retrying {repo} in {delay:.0f}s")
+        timer = threading.Timer(delay, recreate, args=(dead_id, repo))
+        timer.daemon = True
+        timer.start()
+
 
 print("Watching for stopped containers...")
-for event in docker_client.events(decode=True):
-    if event.get('Type') == 'container' and event.get('Action') == 'die':
-        container_name = event['Actor']['Attributes'].get('name')
-        repo_full_name = event['Actor']['Attributes'].get('repo_full_name')
-        
-        if not repo_full_name:
-            print(f"Container {container_name} stopped but has no repo_full_name label, skipping...")
-            continue
-            
-        print(f"Container {container_name} stopped, recreating fresh container...")
-        recreate_container(container_name, repo_full_name)
+events = docker_client.events(decode=True, filters={
+    'type': 'container',
+    'event': 'die',
+    'label': REPO_LABEL,
+})
+for event in events:
+    attributes = event['Actor']['Attributes']
+    repo = attributes.get(REPO_LABEL)
+    if not repo:
+        continue
+    # An ephemeral runner exits 0 after its job; anything else is a failure.
+    failed = attributes.get('exitCode', '0') != '0'
+    print(f"Container {attributes.get('name')} stopped (exit code {attributes.get('exitCode')}), recreating...")
+    schedule(event['Actor']['ID'], repo, failed)
+
+# The stream ends when the Docker daemon restarts: exit non-zero so systemd restarts us.
+raise RuntimeError('Docker event stream ended')

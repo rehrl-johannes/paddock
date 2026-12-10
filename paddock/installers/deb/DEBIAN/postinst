@@ -1,24 +1,47 @@
-#!/bin/bash
+#!/bin/sh
 set -e
+. /usr/share/debconf/confmodule
 
-echo "=== Paddock Setup ==="
-read -s -p "GitHub Personal Access Token: " github_pat
-echo
-read -p "GitHub Topic Tag (default: self-hosted-runner): " github_tag
+ENV_FILE=/etc/paddock/env.list
 
-github_tag=${github_tag:-self-hosted-runner}
+if [ "$1" = "configure" ]; then
+  db_get paddock/github_pat
+  github_pat="$RET"
+  db_get paddock/github_tag
+  github_tag="${RET:-self-hosted-runner}"
 
-mkdir -p /etc/paddock
-cat > /etc/paddock/env.list <<EOF
-GITHUB_PAT=$github_pat
-GITHUB_TAG=$github_tag
-EOF
-chmod 600 /etc/paddock/env.list
+  # Don't keep the token in the debconf database, and ask again if the
+  # config file is ever missing.
+  db_set paddock/github_pat ""
+  db_fset paddock/github_pat seen false
+fi
+# Stop talking to debconf: stdout is free for normal output after this.
+db_stop
+
+if [ "$1" != "configure" ]; then
+  exit 0
+fi
+
+# A new token was entered (first install or dpkg-reconfigure): write the config.
+# The umask makes the file root-only from the moment it exists.
+if [ -n "$github_pat" ]; then
+  (
+    umask 077
+    mkdir -p /etc/paddock
+    printf 'GITHUB_PAT=%s\nGITHUB_TAG=%s\n' "$github_pat" "$github_tag" > "$ENV_FILE"
+  )
+fi
 
 systemctl daemon-reload
-systemctl enable paddock_watcher.service
-systemctl enable paddock_manager.timer
-systemctl restart paddock_watcher.service
-systemctl restart paddock_manager.timer
 
-echo "Paddock installed and running."
+if [ -s "$ENV_FILE" ]; then
+  chmod 600 "$ENV_FILE"
+  systemctl enable paddock_watcher.service
+  systemctl enable paddock_manager.timer
+  systemctl restart paddock_watcher.service
+  systemctl restart paddock_manager.timer
+  echo "Paddock installed and running."
+else
+  echo "Paddock is installed but not configured: no GitHub token was given." >&2
+  echo "Run 'sudo dpkg-reconfigure paddock' to set it up." >&2
+fi

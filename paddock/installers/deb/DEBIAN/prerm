@@ -1,8 +1,8 @@
-#!/bin/bash
+#!/bin/sh
 
-systemctl stop paddock_manager.timer
-systemctl disable paddock_manager.timer
-systemctl stop paddock_manager.service
-systemctl disable paddock_manager.service
-systemctl stop paddock_watcher.service
-systemctl disable paddock_watcher.service
+systemctl stop paddock_manager.timer || true
+systemctl disable paddock_manager.timer || true
+systemctl stop paddock_manager.service || true
+systemctl disable paddock_manager.service || true
+systemctl stop paddock_watcher.service || true
+systemctl disable paddock_watcher.service || true

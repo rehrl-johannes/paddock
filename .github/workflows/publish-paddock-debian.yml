@@ -14,6 +14,8 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v6
 
@@ -24,8 +26,10 @@ jobs:
 
       - name: Set permissions on scripts
         run: |
+          chmod 755 paddock/installers/deb/DEBIAN/config
           chmod 755 paddock/installers/deb/DEBIAN/postinst
           chmod 755 paddock/installers/deb/DEBIAN/prerm
+          chmod 755 paddock/installers/deb/DEBIAN/postrm
           
       - name: Build .deb package
         run: |
@@ -33,7 +37,8 @@ jobs:
           mv paddock/installers/deb.deb paddock.deb
 
       - name: Push to Cloudsmith
-        uses: cloudsmith-io/action@master
+        # Pinned to a commit (v0.6.14): this step receives the Cloudsmith API key.
+        uses: cloudsmith-io/action@7af394e0f8add4867bce109385962dafecad1b8d
         with:
           api-key: ${{ secrets.CLOUDSMITH_API_KEY }}
           command: push

@@ -1,112 +1,89 @@
-import os
-import docker
-import requests
 import traceback
 
-import platform
+import docker
 
-def get_architecture():
-    arch = platform.machine()
-    if arch == 'aarch64':
-        return 'arm64'
-    elif arch == 'x86_64':
-        return 'x64'
-    elif arch == 'armv7l':
-        return 'arm'
-    elif arch.startswith('arm'):
-        raise RuntimeError(f'Unsupported ARM version: {arch} (minimum ARMv7 required)')
-    else:
-        raise RuntimeError(f'Unsupported architecture: {arch}')
+from paddock_common import (API, REPO_LABEL, REQUEST_TIMEOUT, get_image, get_registration_token,
+                            github_session, paddock_lock, require_env, run_runner)
 
-IMAGE = 'docker.io/johannesrehrl/github-runners'
-arch_tag = get_architecture()
-IMAGE_WITH_TAG = f'{IMAGE}:{arch_tag}'
 
-print("Scheduled check for changes...")
+def list_tagged_repos(session, tag):
+    """Full names of all repos carrying the topic, across every page of results."""
+    repos = set()
+    url = f'{API}/user/repos'
+    params = {'per_page': 100}
+    while url:
+        res = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+        res.raise_for_status()
+        repos.update(r['full_name'] for r in res.json() if tag in r.get('topics', []))
+        url = res.links.get('next', {}).get('url')
+        params = None  # the "next" URL already carries the query
+    return repos
 
-docker_client = docker.from_env()
 
-github_pat = os.environ.get('GITHUB_PAT')
-github_tag = os.environ.get('GITHUB_TAG')
-api = 'https://api.github.com'
+def remove_container(container):
+    container.stop()
+    container.remove(force=True)
 
-headers = {'Authorization': f'token {github_pat}'}
 
-if not github_pat:
-    raise RuntimeError('GITHUB_PAT is not set')
-if not github_tag:
-    raise RuntimeError('GITHUB_TAG is not set')
+def start(docker_client, session, image, repo):
+    token = get_registration_token(session, repo)
+    run_runner(docker_client, image, repo, token)
 
-try:
-    docker_client.images.pull(IMAGE, tag=arch_tag)
-    docker_client.containers.prune()
 
-    res = requests.get(api + '/user/repos', headers=headers)
-    res.raise_for_status()
-    response = res.json()
+def main():
+    github_pat = require_env('GITHUB_PAT')
+    github_tag = require_env('GITHUB_TAG')
+    image = get_image()
 
-    # Repos which are intended for self-hosted runners must have the correct Github topic (github_tag)
-    repos_to_run = {
-        repo['name'] + '-runner': repo['full_name']
-        for repo in response
-        if github_tag in repo['topics']
-    }
-    running_containers = {c.name: c.id for c in docker_client.containers.list()}
+    print("Scheduled check for changes...")
+    docker_client = docker.from_env()
+    session = github_session(github_pat)
 
-    if set(repos_to_run.keys()) != set(running_containers.keys()):
-        print("Repository list changed, regenerating stack...")
+    # Slow network work happens before taking the lock, so the watcher is not held up.
+    new_image_id = docker_client.images.pull(image).id
+    wanted = list_tagged_repos(session, github_tag)
 
-        # Check for repos that are missing a runner
-        for repo in set(repos_to_run.keys()) - set(running_containers.keys()):
-            print("Creating new runner container:", repo)
+    # While the lock is held the watcher cannot recreate the containers removed here.
+    with paddock_lock():
+        # Only Paddock's own containers: anything else on the host is left alone.
+        docker_client.containers.prune(filters={'label': REPO_LABEL})
+        containers = docker_client.containers.list(all=True, filters={'label': REPO_LABEL})
 
-            env = {
-                'REPO_NAME': repos_to_run[repo],
-                'GITHUB_PAT': github_pat,
-                'RUNNER_NAME': repo,
-            }
+        served = set()
+        for container in containers:
+            repo = container.labels[REPO_LABEL]
+            try:
+                if repo not in wanted or repo in served:
+                    print("Shutting down unneeded runner container:", container.name)
+                    remove_container(container)
+                elif container.attrs['Image'] != new_image_id:
+                    print(f"Restarting {container.name} on new image...")
+                    # Token first: if GitHub is unreachable the old runner keeps running.
+                    token = get_registration_token(session, repo)
+                    remove_container(container)
+                    run_runner(docker_client, image, repo, token)
+                    served.add(repo)
+                else:
+                    served.add(repo)
+            except Exception:
+                print(f"Failed to update runner for {repo}:")
+                traceback.print_exc()
 
-            container = docker_client.containers.run(
-                image=IMAGE_WITH_TAG, 
-                environment=env, 
-                labels={"repo_full_name": repos_to_run[repo]},  
-                name=repo,
-                detach=True)
+        missing = wanted - served
+        if not missing:
+            print("Check passed, no missing runners.")
+        for repo in sorted(missing):
+            print("Creating new runner container for", repo)
+            try:
+                start(docker_client, session, image, repo)
+            except Exception:
+                print(f"Failed to create runner for {repo}:")
+                traceback.print_exc()
 
-        # Check for runners that serve a no longer applicable repo
-        for repo in set(running_containers.keys()) - set(repos_to_run.keys()):
-            print("Shutting down unneeded runner container:", repo)
-            container = docker_client.containers.get(running_containers[repo])
-            container.stop()             
-            container.remove() 
 
-    else:
-        print("Check passed, no changes to repo list.")
-
-    running_containers = {c.name: c.id for c in docker_client.containers.list()}
-    new_image_id = docker_client.images.get(IMAGE_WITH_TAG).id
-    for name, container_id in running_containers.items():
-        container = docker_client.containers.get(container_id)
-        if container.image.id != new_image_id:
-            print(f"Restarting {name} on new image...")
-            container.stop()
-            container.remove()
-
-            env = {
-                'REPO_NAME': repos_to_run[name],
-                'GITHUB_PAT': github_pat,
-                'RUNNER_NAME': name,
-            }
-
-            docker_client.containers.run(
-                image=IMAGE_WITH_TAG,
-                environment=env,
-                labels={"repo_full_name": repos_to_run[name]},  
-                name=name,
-                detach=True
-        )
-        
-
-except Exception as e:
-    print(f"An error occurred: {e}")
-    traceback.print_exc()
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as e:
+        print(f"An error occurred: {e}")
+        traceback.print_exc()

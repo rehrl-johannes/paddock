@@ -1,0 +1,12 @@
+Template: paddock/github_pat
+Type: password
+Description: GitHub Personal Access Token:
+ Paddock uses this token to list your repositories and to request runner
+ registration tokens. It is stored in /etc/paddock/env.list (root only) and
+ is never passed into runner containers.
+
+Template: paddock/github_tag
+Type: string
+Default: self-hosted-runner
+Description: GitHub topic tag:
+ Repositories with this topic get a self-hosted runner.
