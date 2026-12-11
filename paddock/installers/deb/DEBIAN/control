@@ -1,5 +1,5 @@
 Package: paddock
-Version: 1.2.0
+Version: 1.2.1
 Architecture: all
 Maintainer: Johannes Rehrl <johannes.rehrl.dev@gmail.com>
 Depends: python3, python3-requests, python3-docker, debconf (>= 0.5) | debconf-2.0

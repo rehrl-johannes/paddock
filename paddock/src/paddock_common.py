@@ -2,7 +2,6 @@
 import contextlib
 import fcntl
 import os
-import platform
 
 import requests
 
@@ -19,24 +18,10 @@ LOCK_FILE = '/run/paddock.lock'
 REQUEST_TIMEOUT = 30
 
 
-def get_architecture():
-    arch = platform.machine()
-    if arch == 'aarch64':
-        return 'arm64'
-    elif arch == 'x86_64':
-        return 'x64'
-    elif arch == 'armv7l':
-        return 'arm'
-    elif arch.startswith('arm'):
-        raise RuntimeError(f'Unsupported ARM version: {arch} (minimum ARMv7 required)')
-    else:
-        raise RuntimeError(f'Unsupported architecture: {arch}')
-
-
 def get_image():
     """Image to run. PADDOCK_IMAGE in /etc/paddock/env.list can pin a digest,
     e.g. docker.io/johannesrehrl/github-runners@sha256:..."""
-    return os.environ.get('PADDOCK_IMAGE') or f'docker.io/johannesrehrl/github-runners:{get_architecture()}'
+    return os.environ.get('PADDOCK_IMAGE') or 'docker.io/johannesrehrl/github-runners:latest'
 
 
 def require_env(name):
