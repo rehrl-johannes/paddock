@@ -1,0 +1,64 @@
+name: publish-runner
+
+run-name: Publish multi-arch runner - ${{ github.sha }}
+on:
+  push:
+    paths:
+      - "runner/**"
+      - ".github/workflows/publish-runner.yml"
+    branches:
+      - main
+  workflow_dispatch:
+
+# A later push must never be overwritten by an earlier one finishing last.
+concurrency:
+  group: publish-runner
+  cancel-in-progress: false
+
+env:
+  REGISTRY: docker.io
+  IMAGE_NAME: johannesrehrl/github-runners
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout runner only
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            runner
+
+      # Emulates arm64 and armv7 so all platforms build on one x64 machine.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log into Docker Hub
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # One manifest list covering every platform; Docker pulls the matching
+      # variant on each host. The :x64, :arm64 and :arm tags point at the same
+      # manifest so installs that still pull by architecture tag keep working.
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./runner/
+          file: ./runner/Dockerfile
+          push: true
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:x64
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:arm64
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:arm
