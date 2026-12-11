@@ -23,13 +23,15 @@ RUN apt-get update -y && apt-get upgrade -y && apt-get install -y  \
 
 WORKDIR /actions-runner
 
+# GitHub stopped publishing 32-bit ARM runners after 2.338.2 (deprecated in
+# 2.333.0), so armv7 stays on that last release.
 RUN case "$TARGETARCH" in \
-        amd64) RUNNER_ARCH=x64;   RUNNER_SHA=048024cd2c848eb6f14d5646d56c13a4def2ae7ee3ad12122bee960c56f3d271 ;; \
-        arm64) RUNNER_ARCH=arm64; RUNNER_SHA=f44255bd3e80160eb25f71bc83d06ea025f6908748807a584687b3184759f7e4 ;; \
-        arm)   RUNNER_ARCH=arm;   RUNNER_SHA=84a25196caf971d0c634e32864731e773e1668235f799666fc0ec40ac666a0ab ;; \
+        amd64) RUNNER_ARCH=x64;   RUNNER_VERSION=2.339.0; RUNNER_SHA=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599 ;; \
+        arm64) RUNNER_ARCH=arm64; RUNNER_VERSION=2.339.0; RUNNER_SHA=e129f0ffb318df105d5bfe077981e1e064fda500be5e9f115574f490d0e21429 ;; \
+        arm)   RUNNER_ARCH=arm;   RUNNER_VERSION=2.338.2; RUNNER_SHA=9677d6171f2c60040efc9111c4e7dd34fdd714cd7b24b171a7925eba7d09c5fa ;; \
         *) echo "Unsupported TARGETARCH: '$TARGETARCH'" >&2; exit 1 ;; \
     esac && \
-    curl -o actions-runner.tar.gz -fL "https://github.com/actions/runner/releases/download/v2.334.0/actions-runner-linux-${RUNNER_ARCH}-2.334.0.tar.gz" && \
+    curl -o actions-runner.tar.gz -fL "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz" && \
     echo "${RUNNER_SHA}  actions-runner.tar.gz" | sha256sum -c
 
 RUN tar xzf ./actions-runner.tar.gz
